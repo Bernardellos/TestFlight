@@ -4,6 +4,16 @@ Nano 5 Test
 
 Petit simulateur de vol de chasse WW2 low-poly en JavaScript (three.js), pensée pour tourner sur des PC modestes : pas de build, pas de dépendance locale, three.js chargé depuis un CDN, ombres désactivées, pixel ratio plafonné.
 
+## Version standalone (double-clic, sans serveur)
+
+`testflight-standalone.html` est une version auto-contenue : tout le JavaScript est inliné dans le fichier, seul three.js est chargé depuis le CDN. Un simple double-clic dessus dans ton navigateur suffit (connexion internet requise).
+
+Pour la régénérer après modification du code source :
+
+```bash
+npm run build:standalone
+```
+
 ## Lancer le simulateur
 
 Les modules ES ont besoin d'un serveur HTTP local (l'ouverture en `file://` ne fonctionne pas de manière fiable) :

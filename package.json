@@ -6,6 +6,7 @@
   "description": "Petit simulateur de vol WW2 low-poly en three.js, sans build ni dépendance locale",
   "scripts": {
     "check": "node --check src/main.js && node --check src/plane.js && node --check src/terrain.js && node --check src/flightModel.js && node --check src/world.js",
-    "test": "node --test"
+    "test": "node --test",
+    "build:standalone": "node scripts/build-standalone.js"
   }
 }
