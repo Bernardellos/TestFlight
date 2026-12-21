@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TestFlight — Simulateur WW2</title>
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+        font-family: monospace;
+        background: #87a7c4;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.45);
+        padding: 10px 14px;
+        border-radius: 6px;
+        line-height: 1.6;
+        pointer-events: none;
+      }
+      #help {
+        position: fixed;
+        bottom: 10px;
+        left: 10px;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.45);
+        padding: 10px 14px;
+        border-radius: 6px;
+        line-height: 1.6;
+        pointer-events: none;
+      }
+      #message {
+        position: fixed;
+        top: 20%;
+        width: 100%;
+        text-align: center;
+        color: #fff;
+        font-size: 24px;
+        text-shadow: 0 2px 6px #000;
+        pointer-events: none;
+      }
+      .hidden {
+        display: none;
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="hud">
+      <div>Vitesse : <span id="hud-speed">-</span></div>
+      <div>Altitude : <span id="hud-altitude">-</span></div>
+      <div>Manette des gaz : <span id="hud-throttle">-</span></div>
+      <div>Variometer : <span id="hud-vertical">-</span></div>
+    </div>
+    <div id="help">
+      <div><b>W/S</b> ou flèches : piquer / cabrer</div>
+      <div><b>A/D</b> ou flèches : rouler à gauche / droite</div>
+      <div><b>Q/E</b> : palonnier gauche / droite</div>
+      <div><b>Maj</b> / <b>Ctrl</b> : gaz plus / moins</div>
+      <div><b>R</b> : réinitialiser · <b>H</b> : masquer cette aide</div>
+    </div>
+    <div id="message"></div>
+    <script type="module">
+import * as THREE from 'three';
+
+function heightAt(x, z) {
+  const d = Math.sqrt(x * x + z * z);
+  const flatten = Math.min(1, Math.max(0, (d - 60) / 140));
+  const h =
+    10 * Math.sin(x * 0.004) * Math.cos(z * 0.0035) +
+    5 * Math.sin((x + z) * 0.006) +
+    3 * Math.cos(x * 0.011 - z * 0.009);
+  return flatten * h;
+}
+
+
+
+const FLIGHT = {
+  minSpeed: 25,
+  maxSpeed: 160,
+  stallSpeed: 45,
+  throttleResponse: 0.6,
+  gravitySpeedEffect: 9.81 * 0.5,
+  pitchRate: 1.1,
+  rollRate: 2.4,
+  yawRate: 0.5,
+  turnRate: 0.9,
+  throttleRate: 0.5,
+  maxPitch: 1.35,
+};
+
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+
+function createFlightState({
+  x = 0,
+  y = 90,
+  z = 0,
+  yaw = 0,
+  pitch = 0,
+  roll = 0,
+  speed = 75,
+  throttle = 0.75,
+} = {}) {
+  return { x, y, z, yaw, pitch, roll, speed, throttle, crashed: false };
+}
+
+function forwardVector(state) {
+  const cp = Math.cos(state.pitch);
+  return {
+    x: -Math.sin(state.yaw) * cp,
+    y: Math.sin(state.pitch),
+    z: -Math.cos(state.yaw) * cp,
+  };
+}
+
+function updateFlight(state, input, dt, groundAt = heightAt) {
+  const authority = clamp(state.speed / 80, 0.25, 1.2);
+
+  state.throttle = clamp(state.throttle + input.throttle * FLIGHT.throttleRate * dt, 0, 1);
+  state.pitch = clamp(
+    state.pitch + input.pitch * FLIGHT.pitchRate * authority * dt,
+    -FLIGHT.maxPitch,
+    FLIGHT.maxPitch
+  );
+  state.roll += input.roll * FLIGHT.rollRate * dt;
+  state.yaw += input.yaw * FLIGHT.yawRate * authority * dt;
+  state.yaw += Math.sin(state.roll) * FLIGHT.turnRate * authority * dt;
+
+  const targetSpeed = FLIGHT.minSpeed + state.throttle * (FLIGHT.maxSpeed - FLIGHT.minSpeed);
+  const gravityEffect = -Math.sin(state.pitch) * FLIGHT.gravitySpeedEffect;
+  state.speed +=
+    (targetSpeed - state.speed) * FLIGHT.throttleResponse * dt + gravityEffect * dt;
+  state.speed = clamp(state.speed, 0, FLIGHT.maxSpeed * 1.3);
+
+  if (state.speed < FLIGHT.stallSpeed) {
+    const stallFactor = (FLIGHT.stallSpeed - state.speed) / FLIGHT.stallSpeed;
+    state.pitch -= stallFactor * 1.5 * dt;
+  }
+
+  const f = forwardVector(state);
+  state.x += f.x * state.speed * dt;
+  state.y += f.y * state.speed * dt;
+  state.z += f.z * state.speed * dt;
+
+  const ground = groundAt(state.x, state.z);
+  state.crashed = state.y <= ground + 1.5;
+  if (state.crashed) {
+    state.y = ground + 1.5;
+  }
+
+  return state;
+}
+
+
+
+function createPlane() {
+  const group = new THREE.Group();
+
+  const bodyMat = new THREE.MeshLambertMaterial({ color: 0x5b6b3a });
+  const wingMat = new THREE.MeshLambertMaterial({ color: 0x4c5a30 });
+  const darkMat = new THREE.MeshLambertMaterial({ color: 0x2e3320 });
+  const glassMat = new THREE.MeshLambertMaterial({ color: 0x223344 });
+  const metalMat = new THREE.MeshLambertMaterial({ color: 0x777777 });
+
+  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.35, 6, 8), bodyMat);
+  fuselage.rotation.x = Math.PI / 2;
+  group.add(fuselage);
+
+  const cowling = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.55, 1, 8), darkMat);
+  cowling.rotation.x = Math.PI / 2;
+  cowling.position.z = -3;
+  group.add(cowling);
+
+  const prop = new THREE.Group();
+  prop.position.z = -3.6;
+  const bladeGeo = new THREE.BoxGeometry(0.18, 2.6, 0.06);
+  prop.add(new THREE.Mesh(bladeGeo, darkMat));
+  const blade2 = new THREE.Mesh(bladeGeo, darkMat);
+  blade2.rotation.z = Math.PI / 2;
+  prop.add(blade2);
+  const spinner = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.5, 8), metalMat);
+  spinner.rotation.x = -Math.PI / 2;
+  spinner.position.z = -0.3;
+  prop.add(spinner);
+  group.add(prop);
+  group.userData.prop = prop;
+
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(11, 0.18, 1.7), wingMat);
+  wing.position.set(0, -0.15, -0.4);
+  group.add(wing);
+
+  const stabilizer = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.12, 1), wingMat);
+  stabilizer.position.set(0, 0.1, 2.7);
+  group.add(stabilizer);
+
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.15, 1.4, 1.2), wingMat);
+  fin.position.set(0, 0.8, 2.7);
+  group.add(fin);
+
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 6), glassMat);
+  canopy.scale.set(1, 0.8, 1.6);
+  canopy.position.set(0, 0.5, -0.8);
+  group.add(canopy);
+
+  const strutGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.9, 6);
+  const wheelGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.15, 10);
+  for (const side of [-1, 1]) {
+    const strut = new THREE.Mesh(strutGeo, metalMat);
+    strut.position.set(side * 1.2, -0.65, -0.4);
+    group.add(strut);
+    const wheel = new THREE.Mesh(wheelGeo, darkMat);
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.set(side * 1.2, -1.05, -0.4);
+    group.add(wheel);
+  }
+  const tailWheel = new THREE.Mesh(wheelGeo, darkMat);
+  tailWheel.rotation.z = Math.PI / 2;
+  tailWheel.scale.set(0.6, 0.6, 0.6);
+  tailWheel.position.set(0, -0.45, 2.8);
+  group.add(tailWheel);
+
+  return group;
+}
+
+
+
+function createTerrain() {
+  const group = new THREE.Group();
+
+  const size = 6000;
+  const segments = 96;
+  const geometry = new THREE.PlaneGeometry(size, size, segments, segments);
+  geometry.rotateX(-Math.PI / 2);
+  const positions = geometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    positions.setY(i, heightAt(positions.getX(i), positions.getZ(i)));
+  }
+  geometry.computeVertexNormals();
+
+  const ground = new THREE.Mesh(
+    geometry,
+    new THREE.MeshLambertMaterial({ color: 0x5a7d4a, flatShading: true })
+  );
+  group.add(ground);
+
+  const water = new THREE.Mesh(
+    new THREE.PlaneGeometry(20000, 20000),
+    new THREE.MeshLambertMaterial({ color: 0x2e5d7b })
+  );
+  water.rotation.x = -Math.PI / 2;
+  water.position.y = -15;
+  group.add(water);
+
+  return group;
+}
+
+
+
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87a7c4);
+scene.fog = new THREE.Fog(0x87a7c4, 800, 4500);
+
+const camera = new THREE.PerspectiveCamera(
+  60,
+  window.innerWidth / window.innerHeight,
+  0.5,
+  9000
+);
+
+scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x4a5d3a, 0.9));
+const sun = new THREE.DirectionalLight(0xfff2d0, 1.2);
+sun.position.set(200, 300, 100);
+scene.add(sun);
+
+const plane = createPlane();
+plane.rotation.order = 'YXZ';
+scene.add(plane);
+scene.add(createTerrain());
+
+const keys = new Set();
+const blockedKeys = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+]);
+
+window.addEventListener('keydown', (event) => {
+  if (blockedKeys.has(event.code)) event.preventDefault();
+  keys.add(event.code);
+  if (event.code === 'KeyR') resetFlight('Remise en vol');
+  if (event.code === 'KeyH') help.classList.toggle('hidden');
+});
+window.addEventListener('keyup', (event) => keys.delete(event.code));
+
+const help = document.getElementById('help');
+const message = document.getElementById('message');
+const hud = {
+  speed: document.getElementById('hud-speed'),
+  altitude: document.getElementById('hud-altitude'),
+  throttle: document.getElementById('hud-throttle'),
+  vertical: document.getElementById('hud-vertical'),
+};
+
+let state = createFlightState();
+let messageTimer = 0;
+
+function resetFlight(text) {
+  state = createFlightState();
+  message.textContent = text;
+  messageTimer = 2.5;
+}
+
+function readInput() {
+  return {
+    pitch: (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) -
+      (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0),
+    roll: (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) -
+      (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0),
+    yaw: (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0),
+    throttle:
+      (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 1 : 0) -
+      (keys.has('ControlLeft') || keys.has('ControlRight') ? 1 : 0),
+  };
+}
+
+const clock = new THREE.Clock();
+const cameraOffset = new THREE.Vector3();
+const lookTarget = new THREE.Vector3();
+
+function animate() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  updateFlight(state, readInput(), dt);
+
+  if (state.crashed) {
+    resetFlight('Crash ! Avion réinitialisé en vol (R pour recommencer)');
+  }
+
+  plane.position.set(state.x, state.y, state.z);
+  plane.rotation.set(state.pitch, state.yaw, state.roll);
+  plane.userData.prop.rotation.z += dt * (10 + state.throttle * 60);
+
+  cameraOffset.set(0, 2.5, 9).applyQuaternion(plane.quaternion);
+  camera.position.lerp(
+    lookTarget.copy(plane.position).add(cameraOffset),
+    1 - Math.exp(-dt * 4)
+  );
+  const forward = forwardVector(state);
+  lookTarget.set(
+    state.x + forward.x * 8,
+    state.y + forward.y * 8,
+    state.z + forward.z * 8
+  );
+  camera.lookAt(lookTarget);
+
+  const agl = state.y - heightAt(state.x, state.z);
+  hud.speed.textContent = `${Math.round(state.speed * 3.6)} km/h`;
+  hud.altitude.textContent = `${Math.round(agl)} m`;
+  hud.throttle.textContent = `${Math.round(state.throttle * 100)} %`;
+  hud.vertical.textContent = `${(forward.y * state.speed).toFixed(1)} m/s`;
+
+  if (messageTimer > 0) {
+    messageTimer -= dt;
+    if (messageTimer <= 0) message.textContent = '';
+  }
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+
+</script>
+  </body>
+</html>
